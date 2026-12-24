@@ -5,7 +5,12 @@ export interface ContactField {
 }
 
 export const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || "https://saisrikari.dev";
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : process.env.VERCEL_URL
+    ? `https://${process.env.VERCEL_URL}`
+    : "https://saisrikari.dev");
 
 export const PROFILE = {
   name: "Sai Srikari Somavarapu",

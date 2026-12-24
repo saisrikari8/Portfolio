@@ -1,185 +1,373 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
-import { Menu, X, FileText, ArrowUpRight, Compass } from "lucide-react";
+import Image from "next/image";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  Briefcase,
+  Compass,
+  FileText,
+  LayoutGrid,
+  Map as MapIcon,
+  Menu,
+  X,
+} from "lucide-react";
 import { PROFILE } from "@/data/profile";
-import { CHAPTERS, useExperience } from "@/components/motion/ExperienceContext";
-import MagneticButton from "@/components/ui/MagneticButton";
+import { CAMPUS_BUILDING_LIST, CampusSpaceId } from "@/data/campusSpaces";
+import { useExperience } from "@/components/motion/ExperienceContext";
 
-const NAV_LINKS = [
-  { label: "Identity", href: "/#about", chapters: [1] },
-  { label: "Journey", href: "/#journey", chapters: [2] },
-  { label: "Creations", href: "/#work", chapters: [3] },
-  { label: "Universe", href: "/#universe", chapters: [4] },
-  { label: "Research", href: "/research", chapters: [5] },
-  { label: "Recognition", href: "/#experience", chapters: [6] },
-  { label: "Connection", href: "/#contact", chapters: [7] },
+const RECRUITER_LINKS = [
+  { label: "About", href: "#recruiter-about" },
+  { label: "Skills", href: "#recruiter-skills" },
+  { label: "Projects", href: "#recruiter-projects" },
+  { label: "Research", href: "#recruiter-research" },
+  { label: "Behind Stack", href: "#recruiter-behind" },
+  { label: "Experience", href: "#recruiter-experience" },
+  { label: "Contact", href: "#recruiter-contact" },
 ];
 
 export default function SiteNav() {
   const pathname = usePathname();
+  const router = useRouter();
+  const isHome = pathname === "/";
+  const {
+    appMode,
+    setAppMode,
+    enterRecruiterMode,
+    enterExploreMode,
+    activeSpace,
+    viewState,
+    isFloorPlanOpen,
+    setFloorPlanOpen,
+    isDirectoryOpen,
+    setDirectoryOpen,
+    enterBuilding,
+    exitToCampus,
+    openEntranceHub,
+  } = useExperience();
+
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { activeChapter, isCampusOverview, setCampusOverview } = useExperience();
-  const progressBarRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const updateProgress = () => {
-      if (!progressBarRef.current) return;
-      const maxScroll = Math.max(
-        document.documentElement.scrollHeight - window.innerHeight,
-        1
-      );
-      const ratio = Math.min(Math.max(window.scrollY / maxScroll, 0), 1);
-      progressBarRef.current.style.transform = `scaleX(${ratio})`;
-    };
+  const handleSpaceNav = (spaceId: CampusSpaceId) => {
+    setMobileOpen(false);
+    if (isHome) {
+      enterExploreMode(spaceId);
+    } else {
+      router.push(`/?building=${spaceId}`);
+    }
+  };
 
-    updateProgress();
-    window.addEventListener("scroll", updateProgress, { passive: true });
-    return () => window.removeEventListener("scroll", updateProgress);
-  }, [pathname]);
-
-  const currentLandmark =
-    pathname === "/" ? CHAPTERS[activeChapter]?.landmark : undefined;
+  const handleModeSwitch = (target: "explore" | "recruiter") => {
+    setMobileOpen(false);
+    if (target === "recruiter") {
+      if (isHome) enterRecruiterMode();
+      else router.push("/?mode=recruiter");
+    } else {
+      if (isHome) enterExploreMode(null);
+      else router.push("/?mode=explore");
+    }
+  };
 
   return (
-    <header className="no-print fixed top-0 left-0 right-0 z-50 border-b border-[#1F2421]/10 bg-[#F5EFE4]/88 backdrop-blur-xl">
-      <nav
-        aria-label="Primary Navigation"
-        className="mx-auto flex h-16 max-w-7xl items-center justify-between px-5 sm:px-8"
-      >
+    <header className="no-print fixed top-0 right-0 left-0 z-50 border-b border-[#8B6240]/20 bg-[#F5EFE4]/92 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+        {/* Identity Mark */}
         <Link
           href="/"
-          onClick={() => setCampusOverview(false)}
-          className="group flex items-center gap-3 text-sm font-medium tracking-wide text-[#1F2421]"
+          onClick={() => {
+            if (isHome) {
+              setAppMode("entry");
+              if (document.pointerLockElement) document.exitPointerLock();
+            }
+            setMobileOpen(false);
+          }}
+          className="group flex min-w-0 items-center gap-3 text-sm font-medium tracking-tight"
         >
-          <span className="relative h-8 w-8 overflow-hidden rounded-full border border-[#C65D3B]/45 bg-[#FAF6EE] transition-colors group-hover:border-[#2E4F3E]">
+          <span className="relative h-8 w-8 shrink-0 overflow-hidden border border-[#C65D3B]/45 bg-[#FAF6EE] transition-transform duration-300 group-hover:scale-105">
             <Image
               src={PROFILE.avatar.src}
               alt={PROFILE.avatar.alt}
               width={32}
               height={32}
+              unoptimized
               className="h-full w-full object-cover object-top"
             />
           </span>
-          <span className="hidden font-mono text-xs uppercase tracking-[0.2em] text-[#4A524C] transition-colors group-hover:text-[#1F2421] sm:inline">
-            {PROFILE.conceptName}
-          </span>
-          {currentLandmark && (
-            <span className="hidden items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[#C65D3B] xl:inline-flex">
-              <span className="text-[#1F2421]/25">/</span>
-              <span>{currentLandmark}</span>
+          <span className="flex flex-col truncate">
+            <span className="font-display text-sm font-semibold tracking-tight text-[#1F2421]">
+              {PROFILE.name}
             </span>
-          )}
+            <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#2E4F3E]">
+              The Digital Signature
+            </span>
+          </span>
         </Link>
 
-        <ul className="hidden items-center gap-6 lg:flex">
-          {NAV_LINKS.map((item) => {
-            const isActive =
-              (item.href === "/research" && pathname === "/research") ||
-              (pathname === "/" && item.chapters.includes(activeChapter));
-            return (
-              <li key={item.label} className="relative py-1">
-                <Link
-                  href={item.href}
-                  onClick={() => setCampusOverview(false)}
-                  className={`text-xs font-semibold uppercase tracking-[0.14em] transition-colors ${
+        {/* Contextual Desktop Navigation */}
+        {isHome && appMode === "recruiter" ? (
+          <nav
+            aria-label="Recruiter Portfolio Sections"
+            className="hidden items-center gap-4 lg:flex"
+          >
+            {RECRUITER_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#4A524C] transition-colors hover:text-[#C65D3B]"
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+        ) : isHome && appMode === "explore" ? (
+          <nav
+            aria-label="3D Campus Building Navigation"
+            className="hidden items-center gap-4 lg:flex"
+          >
+            {CAMPUS_BUILDING_LIST.map((b) => {
+              const isActive =
+                activeSpace === b.id &&
+                viewState !== "campus" &&
+                viewState !== "welcome";
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => handleSpaceNav(b.id)}
+                  className={`font-mono text-[11px] uppercase tracking-[0.12em] transition-colors ${
                     isActive
-                      ? "text-[#C65D3B]"
+                      ? "font-semibold text-[#C65D3B]"
                       : "text-[#4A524C] hover:text-[#1F2421]"
                   }`}
                 >
-                  {item.label}
-                </Link>
-                {isActive && (
-                  <motion.span
-                    layoutId="nav-active-underline"
-                    className="absolute right-0 -bottom-0.5 left-0 h-[1.5px] bg-gradient-to-r from-[#C65D3B] to-[#2E4F3E]"
-                    transition={{ type: "spring", stiffness: 360, damping: 30 }}
-                  />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-
-        <div className="flex items-center gap-2.5">
-          {pathname === "/" && (
+                  {b.shortLabel}
+                </button>
+              );
+            })}
             <button
               type="button"
-              onClick={() => setCampusOverview(!isCampusOverview)}
-              className={`hidden items-center gap-1.5 border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] transition-colors sm:inline-flex ${
-                isCampusOverview
+              onClick={() => openEntranceHub(2)}
+              className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#4A524C] transition-colors hover:text-[#1F2421]"
+            >
+              Contact
+            </button>
+          </nav>
+        ) : (
+          <nav
+            aria-label="Primary Links"
+            className="hidden items-center gap-5 lg:flex"
+          >
+            <Link
+              href="/research"
+              className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#4A524C] hover:text-[#C65D3B]"
+            >
+              Research
+            </Link>
+            <Link
+              href="/projects/veltrix"
+              className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#4A524C] hover:text-[#C65D3B]"
+            >
+              VELTRIX Case Study
+            </Link>
+          </nav>
+        )}
+
+        {/* Mode Switcher + Actions */}
+        <div className="hidden items-center gap-2 md:flex">
+          {/* Persistent Dual-Mode Switcher */}
+          <div
+            className="flex items-center border border-[#8B6240]/30 bg-[#FAF6EE] p-0.5"
+            aria-label="Experience Mode Switcher"
+          >
+            <button
+              type="button"
+              onClick={() => handleModeSwitch("explore")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
+                isHome && appMode === "explore"
+                  ? "bg-[#2E4F3E] text-[#FAF6EE]"
+                  : "text-[#4A524C] hover:text-[#1F2421]"
+              }`}
+            >
+              <Compass className="h-3 w-3" />
+              <span>3D Explore</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch("recruiter")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
+                isHome && appMode === "recruiter"
+                  ? "bg-[#C65D3B] text-[#FAF6EE]"
+                  : "text-[#4A524C] hover:text-[#1F2421]"
+              }`}
+            >
+              <Briefcase className="h-3 w-3" />
+              <span>Recruiter Mode</span>
+            </button>
+          </div>
+
+          {isHome && appMode === "explore" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setFloorPlanOpen(!isFloorPlanOpen)}
+                className={`inline-flex items-center gap-1 border px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
+                  isFloorPlanOpen
+                    ? "border-[#C65D3B] bg-[#C65D3B] text-[#FAF6EE]"
+                    : "border-[#8B6240]/30 bg-[#FAF6EE] text-[#1F2421] hover:border-[#C65D3B]"
+                }`}
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                <span>Map</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDirectoryOpen(!isDirectoryOpen)}
+                className={`inline-flex items-center gap-1 border px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
+                  isDirectoryOpen
+                    ? "border-[#2E4F3E] bg-[#2E4F3E] text-[#FAF6EE]"
+                    : "border-[#8B6240]/30 bg-[#FAF6EE] text-[#1F2421] hover:border-[#C65D3B]"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Directory</span>
+              </button>
+            </>
+          )}
+
+          <Link
+            href="/resume"
+            className={`inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.14em] transition-colors ${
+              pathname === "/resume"
+                ? "border-[#C65D3B] bg-[#C65D3B] text-[#FAF6EE]"
+                : "border-[#2E4F3E]/40 bg-[#2E4F3E] text-[#FAF6EE] hover:bg-[#C65D3B] hover:border-[#C65D3B]"
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Résumé</span>
+          </Link>
+        </div>
+
+        {/* Mobile Menu Trigger */}
+        <button
+          type="button"
+          onClick={() => setMobileOpen((prev) => !prev)}
+          aria-expanded={mobileOpen}
+          aria-label="Toggle navigation menu"
+          className="flex h-10 w-10 items-center justify-center border border-[#8B6240]/25 bg-[#FAF6EE] text-[#1F2421] lg:hidden"
+        >
+          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+        </button>
+      </div>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="border-t border-[#8B6240]/20 bg-[#F5EFE4]/98 px-5 py-4 backdrop-blur-md lg:hidden">
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch("explore")}
+              className={`flex items-center justify-center gap-1.5 border py-2 font-mono text-xs uppercase ${
+                isHome && appMode === "explore"
                   ? "border-[#2E4F3E] bg-[#2E4F3E] text-[#FAF6EE]"
-                  : "border-[#8B6240]/30 bg-[#FAF6EE] text-[#2E4F3E] hover:border-[#C65D3B]"
+                  : "border-[#8B6240]/30 bg-[#FAF6EE] text-[#1F2421]"
               }`}
             >
               <Compass className="h-3.5 w-3.5" />
-              <span>{isCampusOverview ? "Close Map" : "3D Map"}</span>
+              <span>3D Explore</span>
             </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch("recruiter")}
+              className={`flex items-center justify-center gap-1.5 border py-2 font-mono text-xs uppercase ${
+                isHome && appMode === "recruiter"
+                  ? "border-[#C65D3B] bg-[#C65D3B] text-[#FAF6EE]"
+                  : "border-[#8B6240]/30 bg-[#FAF6EE] text-[#1F2421]"
+              }`}
+            >
+              <Briefcase className="h-3.5 w-3.5" />
+              <span>Recruiter Mode</span>
+            </button>
+          </div>
+
+          {appMode === "recruiter" ? (
+            <div className="grid grid-cols-2 gap-2">
+              {RECRUITER_LINKS.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileOpen(false)}
+                  className="border border-[#8B6240]/25 bg-[#FAF6EE] px-3 py-2 font-mono text-xs text-[#1F2421]"
+                >
+                  {item.label}
+                </a>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  if (isHome) {
+                    setAppMode("explore");
+                    exitToCampus();
+                  } else {
+                    router.push("/?mode=explore");
+                  }
+                }}
+                className="col-span-2 flex items-center justify-between border border-[#8B6240]/25 bg-[#FAF6EE] px-3 py-2 text-left font-mono text-xs text-[#2E4F3E]"
+              >
+                <span>Campus Courtyard</span>
+                <Compass className="h-3.5 w-3.5" />
+              </button>
+
+              {CAMPUS_BUILDING_LIST.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    if (isHome) {
+                      setAppMode("explore");
+                      enterBuilding(b.id, null);
+                    } else {
+                      router.push(`/?building=${b.id}`);
+                    }
+                  }}
+                  className="border border-[#8B6240]/25 bg-[#FAF6EE] px-3 py-2 text-left"
+                >
+                  <span className="block font-mono text-[9px] text-[#C65D3B]">
+                    {b.numberLabel}
+                  </span>
+                  <span className="text-xs font-medium text-[#1F2421]">
+                    {b.shortLabel}
+                  </span>
+                </button>
+              ))}
+            </div>
           )}
 
-          <MagneticButton strength={0.22}>
+          <div className="mt-3 flex gap-2 border-t border-[#8B6240]/15 pt-3">
+            <Link
+              href="/research"
+              onClick={() => setMobileOpen(false)}
+              className="flex flex-1 items-center justify-center border border-[#8B6240]/30 bg-[#FAF6EE] py-2 font-mono text-[11px] uppercase text-[#1F2421]"
+            >
+              Research
+            </Link>
             <Link
               href="/resume"
-              className="inline-flex items-center gap-1.5 border border-[#2E4F3E]/35 bg-[#2E4F3E] px-4 py-1.5 font-mono text-xs uppercase tracking-[0.14em] text-[#FAF6EE] transition-colors hover:bg-[#C65D3B] hover:border-[#C65D3B]"
+              onClick={() => setMobileOpen(false)}
+              className="flex flex-1 items-center justify-center gap-1.5 bg-[#2E4F3E] py-2 font-mono text-[11px] uppercase text-[#FAF6EE]"
             >
               <FileText className="h-3.5 w-3.5" />
               <span>Résumé</span>
-              <ArrowUpRight className="h-3 w-3 opacity-80" />
             </Link>
-          </MagneticButton>
-
-          <button
-            type="button"
-            onClick={() => setMobileOpen((prev) => !prev)}
-            aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
-            aria-expanded={mobileOpen}
-            className="inline-flex h-9 w-9 items-center justify-center border border-[#1F2421]/15 bg-[#FAF6EE] text-[#1F2421] lg:hidden"
-          >
-            {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
+          </div>
         </div>
-      </nav>
-
-      {/* Scroll-progress hairline */}
-      <div
-        ref={progressBarRef}
-        aria-hidden="true"
-        className="h-[2px] w-full origin-left scale-x-0 bg-gradient-to-r from-[#C65D3B] via-[#D97736] to-[#2E4F3E] opacity-90"
-      />
-
-      <AnimatePresence>
-        {mobileOpen && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
-            className="border-t border-[#1F2421]/10 bg-[#FAF6EE]/95 px-5 py-5 lg:hidden"
-          >
-            <ul className="flex flex-col gap-2">
-              {NAV_LINKS.map((item) => (
-                <li key={item.label}>
-                  <Link
-                    href={item.href}
-                    onClick={() => {
-                      setMobileOpen(false);
-                      setCampusOverview(false);
-                    }}
-                    className="block px-3 py-2 font-mono text-xs uppercase tracking-[0.18em] text-[#4A524C] hover:bg-[#EFE7D8] hover:text-[#1F2421]"
-                  >
-                    {item.label}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      )}
     </header>
   );
 }

@@ -67,11 +67,11 @@ export default async function ProjectCaseStudyPage({ params }: ProjectPageProps)
         {/* Back Breadcrumb */}
         <div className="mb-8">
           <Link
-            href="/#work"
+            href="/?building=tech-projects"
             className="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.18em] text-[#4A524C] transition-colors hover:text-[#C65D3B]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Return to Innovation Centre</span>
+            <span>Return to Tech &amp; Projects Hall</span>
           </Link>
         </div>
 
@@ -406,10 +406,10 @@ export default async function ProjectCaseStudyPage({ params }: ProjectPageProps)
           className="flex flex-wrap items-center justify-between gap-4"
         >
           <Link
-            href="/#work"
+            href="/?building=tech-projects"
             className="font-mono text-xs uppercase tracking-[0.16em] text-[#4A524C] hover:text-[#C65D3B]"
           >
-            Return to Innovation Centre
+            Return to Tech &amp; Projects Hall
           </Link>
 
           <Link

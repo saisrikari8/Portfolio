@@ -1,766 +1,1161 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { CHAPTERS, useExperience } from "@/components/motion/ExperienceContext";
+import { useExperience } from "@/components/motion/ExperienceContext";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import {
+  CAMPUS_BUILDING_LIST,
+  CAMPUS_SPACES,
+  CampusSpaceId,
+  CampusSpaceSpec,
+} from "@/data/campusSpaces";
+import {
+  BuildingFloorZone,
+  BuildingHookContext,
+  CampusPbrMaterials,
+  ExhibitMarkerRef,
+  SlidingDoorPair,
+  WorldColliderRect,
+  buildCampusEntrancePlaza,
+  buildEducationPavilion,
+  buildExperienceHall,
+  buildJourneyGallery,
+  buildResearchInnovationLab,
+  buildTechProjectsHall,
+} from "@/lib/campusArchitecture";
+import {
+  HumanRigAssets,
+  createContactShadowTexture,
+  createDaylightSkyTexture,
+  createWaterNormalTexture,
+  instantiateStaticModel,
+  loadCampusHdri,
+  loadCampusHumanAssets,
+  loadPbrSet,
+} from "@/lib/campusEnvironmentLoader";
+import { buildNaturalEarthEnvironment } from "@/lib/campusNature";
+import {
+  CampusPopulationSystem,
+  populateCampusLife,
+} from "@/lib/campusPopulation";
 
-interface CameraPose {
-  pos: [number, number, number];
-  look: [number, number, number];
-}
-
-// Camera viewpoints carefully offset so each landmark sits clearly in view alongside editorial panels
-const CAMERA_POSES: CameraPose[] = [
-  { pos: [-4.5, 6.2, 17.5], look: [-8.5, 1.2, 7.5] },   // 01 Welcome Pavilion
-  { pos: [-4.5, 5.4, 7.0], look: [-10.8, 1.3, -1.5] },  // 02 Personal Studio
-  { pos: [-11.5, 6.6, -2.5], look: [-5.5, 1.8, -10.5] },// 03 University Campus
-  { pos: [-1.5, 6.5, -2.0], look: [4.5, 1.5, -11.0] },  // 04 Innovation Centre
-  { pos: [4.8, 6.2, 5.2], look: [11.5, 1.5, -3.0] },    // 05 Engineering Workshop
-  { pos: [3.8, 5.8, 15.2], look: [10.5, 1.5, 7.5] },    // 06 Research Library
-  { pos: [-4.8, 5.6, 18.8], look: [2.0, 1.3, 11.5] },   // 07 Achievement Gallery
-  { pos: [0.0, 11.5, 15.8], look: [0.0, 0.8, 1.5] },    // 08 Open Courtyard (panoramic closing)
-];
-
-const OVERVIEW_POSE: CameraPose = {
-  pos: [0.0, 24.5, 25.5],
-  look: [0.0, 0.4, 0.0],
-};
-
-function lerpTuple(
-  a: [number, number, number],
-  b: [number, number, number],
-  t: number
-): [number, number, number] {
-  return [
-    THREE.MathUtils.lerp(a[0], b[0], t),
-    THREE.MathUtils.lerp(a[1], b[1], t),
-    THREE.MathUtils.lerp(a[2], b[2], t),
-  ];
+function localToWorld(
+  space: CampusSpaceSpec,
+  local: [number, number, number]
+): THREE.Vector3 {
+  const cos = Math.cos(space.rotationY);
+  const sin = Math.sin(space.rotationY);
+  const [lx, ly, lz] = local;
+  const [bx, by, bz] = space.position;
+  return new THREE.Vector3(
+    bx + lx * cos + lz * sin,
+    by + ly,
+    bz - lx * sin + lz * cos
+  );
 }
 
 /**
- * Interactive 3D Creative Campus ("THE INTERCONNECTED WORLD").
- * Features 8 clickable architectural landmarks, landscaped gardens, walkways,
- * sunlit soft shadows, smooth camera transitions, and WebGL fallback.
+ * Push an XZ circle of radius `r` cleanly outside axis-aligned wall boxes.
+ */
+function resolveXzCollisions(
+  x: number,
+  z: number,
+  colliders: WorldColliderRect[],
+  radius = 0.45
+): { x: number; z: number } {
+  let nx = THREE.MathUtils.clamp(x, -46, 46);
+  let nz = THREE.MathUtils.clamp(z, -39, 36);
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      const closestX = Math.max(c.minX, Math.min(nx, c.maxX));
+      const closestZ = Math.max(c.minZ, Math.min(nz, c.maxZ));
+      const dx = nx - closestX;
+      const dz = nz - closestZ;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq < radius * radius) {
+        const dist = Math.sqrt(distSq);
+        if (dist > 0.0001) {
+          const push = radius - dist;
+          nx += (dx / dist) * push;
+          nz += (dz / dist) * push;
+        } else {
+          const penL = Math.abs(nx - c.minX);
+          const penR = Math.abs(c.maxX - nx);
+          const penT = Math.abs(nz - c.minZ);
+          const penB = Math.abs(c.maxZ - nz);
+          const minPen = Math.min(penL, penR, penT, penB);
+          if (minPen === penL) nx = c.minX - radius;
+          else if (minPen === penR) nx = c.maxX + radius;
+          else if (minPen === penT) nz = c.minZ - radius;
+          else nz = c.maxZ + radius;
+        }
+      }
+    }
+  }
+  return { x: nx, z: nz };
+}
+
+/**
+ * Interactive 3D Innovation Campus combining:
+ * - Separate Pointer-Lock & Smooth Drag Mouse-Look camera rotation (clamped pitch, adjustable sensitivity)
+ * - Camera-relative horizontal WASD exploration locked to floor elevations (never sinks vertically)
+ * - Selective object highlighting & 3D screen-projected entrance indicators
+ * - Natural rolling terrain, instanced wind grass, drifting clouds, and varied campus population
  */
 export default function CampusWorldCanvas() {
   const containerRef = useRef<HTMLDivElement>(null);
-  const {
-    scrollStateRef,
-    isCampusOverview,
-    hoveredLandmark,
-    setHoveredLandmark,
-    navigateToChapter,
-  } = useExperience();
   const reducedMotion = usePrefersReducedMotion();
-  const [webglAvailable, setWebglAvailable] = useState(true);
-  const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(
-    null
-  );
 
-  const overviewRef = useRef(isCampusOverview);
-  overviewRef.current = isCampusOverview;
+  const {
+    mouseSensitivity,
+    setPointerLocked,
+    viewState,
+    activeSpace,
+    setWalkedSpace,
+    activeExhibitIndex,
+    hoveredSpace,
+    hoveredExhibit,
+    teleportRequest,
+    hudTelemetryRef,
+    projectedMarkersRef,
+    touchWalkRef,
+    saveCurrentCampusPose,
+    enterBuilding,
+    selectExhibit,
+    setHoveredSpace,
+    setHoveredExhibit,
+    setWebglReady,
+    setWebglFailed,
+  } = useExperience();
+
+  const stateRef = useRef({
+    mouseSensitivity,
+    viewState,
+    activeSpace,
+    activeExhibitIndex,
+    hoveredSpace,
+    hoveredExhibit,
+    saveCurrentCampusPose,
+    enterBuilding,
+    selectExhibit,
+    setHoveredSpace,
+    setHoveredExhibit,
+    setWalkedSpace,
+  });
+
+  useEffect(() => {
+    stateRef.current = {
+      mouseSensitivity,
+      viewState,
+      activeSpace,
+      activeExhibitIndex,
+      hoveredSpace,
+      hoveredExhibit,
+      saveCurrentCampusPose,
+      enterBuilding,
+      selectExhibit,
+      setHoveredSpace,
+      setHoveredExhibit,
+      setWalkedSpace,
+    };
+  }, [
+    mouseSensitivity,
+    viewState,
+    activeSpace,
+    activeExhibitIndex,
+    hoveredSpace,
+    hoveredExhibit,
+    saveCurrentCampusPose,
+    enterBuilding,
+    selectExhibit,
+    setHoveredSpace,
+    setHoveredExhibit,
+    setWalkedSpace,
+  ]);
+
+  // First-person explorer state (XZ floor movement strictly independent of camera pitch)
+  const playerRef = useRef({
+    pos: new THREE.Vector3(0, 0.08, 21),
+    vel: new THREE.Vector3(0, 0, 0),
+    targetYaw: 0,
+    targetPitch: -0.02,
+    currentYaw: 0,
+    currentPitch: -0.02,
+    floorZones: [] as BuildingFloorZone[],
+  });
+
+  const wasdRef = useRef({
+    w: false,
+    a: false,
+    s: false,
+    d: false,
+  });
+
+  useEffect(() => {
+    if (teleportRequest.nonce === 0) return;
+    const p = playerRef.current;
+    const [tx, , tz] = teleportRequest.position;
+    let floorY = 0.08;
+    for (let i = 0; i < p.floorZones.length; i++) {
+      const fz = p.floorZones[i];
+      if (tx >= fz.minX && tx <= fz.maxX && tz >= fz.minZ && tz <= fz.maxZ) {
+        floorY = fz.floorY;
+        break;
+      }
+    }
+    p.pos.set(tx, Math.max(0.08, floorY), tz);
+    p.vel.set(0, 0, 0);
+    p.targetYaw = teleportRequest.yaw;
+    p.targetPitch = teleportRequest.pitch;
+    p.currentYaw = teleportRequest.yaw;
+    p.currentPitch = teleportRequest.pitch;
+  }, [teleportRequest]);
+
+  // WASD keyboard listener (horizontal movement only, ignores text inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === "w" || k === "a" || k === "s" || k === "d") {
+        wasdRef.current[k] = true;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (k === "w" || k === "a" || k === "s" || k === "d") {
+        wasdRef.current[k] = false;
+      }
+    };
+    const onBlur = () => {
+      wasdRef.current = { w: false, a: false, s: false, d: false };
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const testCanvas = document.createElement("canvas");
-    const gl =
-      testCanvas.getContext("webgl2") ||
-      testCanvas.getContext("webgl") ||
-      testCanvas.getContext("experimental-webgl");
-
-    if (!gl) {
-      setWebglAvailable(false);
-      return;
-    }
-
-    const isMobile = window.innerWidth < 768;
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75);
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf4ede1);
-    scene.fog = new THREE.Fog(0xf4ede1, 28, 68);
-
-    const camera = new THREE.PerspectiveCamera(
-      42,
-      container.clientWidth / Math.max(container.clientHeight, 1),
-      0.1,
-      120
-    );
-    camera.position.set(-4.5, 6.2, 17.5);
-
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isMobile,
+        antialias: true,
         powerPreference: "high-performance",
+        alpha: false,
       });
     } catch {
-      setWebglAvailable(false);
+      setWebglFailed(true);
       return;
     }
 
-    renderer.setPixelRatio(pixelRatio);
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    let disposed = false;
+    const isDisposed = () => disposed;
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    const isMobileGpu = width < 768;
+    renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, isMobileGpu ? 1.5 : 2)
+    );
+    renderer.setSize(width, height);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
 
-    // =========================================================================
-    // Natural Sunlit Architectural Lighting
-    // =========================================================================
-    const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0xd8cbb6, 1.05);
-    scene.add(hemiLight);
+    const scene = new THREE.Scene();
+    const initialSky = createDaylightSkyTexture();
+    scene.background = initialSky;
+    scene.environment = initialSky;
+    scene.fog = new THREE.FogExp2(0xe6e8e3, 0.0044);
 
-    const sunLight = new THREE.DirectionalLight(0xfff0d8, 1.85);
-    sunLight.position.set(22, 32, 18);
-    sunLight.castShadow = true;
-    sunLight.shadow.mapSize.width = isMobile ? 1024 : 2048;
-    sunLight.shadow.mapSize.height = isMobile ? 1024 : 2048;
-    sunLight.shadow.camera.near = 4;
-    sunLight.shadow.camera.far = 80;
-    sunLight.shadow.camera.left = -22;
-    sunLight.shadow.camera.right = 22;
-    sunLight.shadow.camera.top = 22;
-    sunLight.shadow.camera.bottom = -22;
-    sunLight.shadow.bias = -0.0005;
-    scene.add(sunLight);
+    const camera = new THREE.PerspectiveCamera(58, width / height, 0.18, 260);
+    camera.position.set(0, 12.2, 34);
 
-    const fillLight = new THREE.DirectionalLight(0xf3d8b6, 0.45);
-    fillLight.position.set(-18, 12, -16);
-    scene.add(fillLight);
+    const camPos = new THREE.Vector3(0, 12.2, 34);
+    const lookQuat = new THREE.Quaternion();
+    const targetEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
-    // =========================================================================
-    // Shared Architectural Materials (Cream, Stone, Wood, Terracotta, Earthy Green)
-    // =========================================================================
-    const matCream = new THREE.MeshStandardMaterial({
-      color: 0xf6efe2,
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-    const matStone = new THREE.MeshStandardMaterial({
-      color: 0xe3d8c5,
-      roughness: 0.86,
-      metalness: 0.02,
-    });
-    const matDarkStone = new THREE.MeshStandardMaterial({
-      color: 0xc8bba4,
-      roughness: 0.88,
-    });
-    const matTerracotta = new THREE.MeshStandardMaterial({
-      color: 0xc65d3b,
-      roughness: 0.62,
-      metalness: 0.04,
-    });
-    const matWarmOrange = new THREE.MeshStandardMaterial({
-      color: 0xd97736,
-      roughness: 0.58,
-      metalness: 0.06,
-    });
-    const matWood = new THREE.MeshStandardMaterial({
-      color: 0x936743,
-      roughness: 0.7,
-      metalness: 0.02,
-    });
-    const matBrass = new THREE.MeshStandardMaterial({
-      color: 0xd4a84f,
-      roughness: 0.34,
-      metalness: 0.58,
-    });
-    const matGreenLawn = new THREE.MeshStandardMaterial({
-      color: 0x628067,
-      roughness: 0.9,
-    });
-    const matDeepGreen = new THREE.MeshStandardMaterial({
-      color: 0x355342,
-      roughness: 0.85,
-    });
-    const matCharcoal = new THREE.MeshStandardMaterial({
-      color: 0x2c332e,
-      roughness: 0.55,
-      metalness: 0.15,
-    });
-    const matGlass = new THREE.MeshPhysicalMaterial({
-      color: 0xfbf5e8,
-      transparent: true,
-      opacity: 0.45,
-      roughness: 0.15,
-      metalness: 0.05,
-    });
+    const disposables: (THREE.Texture | THREE.Material)[] = [initialSky];
+    let hdriDisposer: (() => void) | null = null;
+    const animatedParts: THREE.Object3D[] = [];
+    const slidingDoors: SlidingDoorPair[] = [];
+    const exhibitMarkers: ExhibitMarkerRef[] = [];
+    const colliders: WorldColliderRect[] = [];
+    const floorZones: BuildingFloorZone[] = [];
+    const interactiveRoots: THREE.Object3D[] = [];
+    const buildingGroups = new Map<CampusSpaceId, THREE.Group>();
 
-    // =========================================================================
-    // Grounds, Landscaped Gardens & Interconnected Stone Walkways
-    // =========================================================================
-    const groundGeo = new THREE.CircleGeometry(46, 64);
-    const groundMesh = new THREE.Mesh(groundGeo, matStone);
-    groundMesh.rotation.x = -Math.PI / 2;
-    groundMesh.receiveShadow = true;
-    scene.add(groundMesh);
+    // Daytime Lighting
+    const hemi = new THREE.HemisphereLight(0xf6f9fc, 0x8f8a79, 1.05);
+    scene.add(hemi);
 
-    // Subtle botanical lawn terraces
-    const lawnDiscGeo = new THREE.CylinderGeometry(16.5, 16.8, 0.12, 48);
-    const lawnDisc = new THREE.Mesh(lawnDiscGeo, matGreenLawn);
-    lawnDisc.position.y = 0.06;
-    lawnDisc.receiveShadow = true;
-    scene.add(lawnDisc);
+    const sun = new THREE.DirectionalLight(0xfff4df, 2.45);
+    sun.position.set(34, 48, 28);
+    sun.castShadow = true;
+    const shadowRes = isMobileGpu ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
+    sun.shadow.camera.near = 5;
+    sun.shadow.camera.far = 140;
+    sun.shadow.camera.left = -46;
+    sun.shadow.camera.right = 46;
+    sun.shadow.camera.top = 46;
+    sun.shadow.camera.bottom = -46;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.03;
+    scene.add(sun);
 
-    // Inner stone plaza ring
-    const plazaGeo = new THREE.CylinderGeometry(7.2, 7.4, 0.18, 40);
-    const plaza = new THREE.Mesh(plazaGeo, matCream);
-    plaza.position.set(0, 0.09, 1.5);
-    plaza.receiveShadow = true;
-    scene.add(plaza);
+    const fill = new THREE.DirectionalLight(0xd9e8f5, 0.68);
+    fill.position.set(-32, 18, -24);
+    scene.add(fill);
 
-    // Outer perimeter stone walkway ring
-    const ringPathGeo = new THREE.RingGeometry(11.4, 12.8, 64);
-    const ringPath = new THREE.Mesh(ringPathGeo, matCream);
-    ringPath.rotation.x = -Math.PI / 2;
-    ringPath.position.y = 0.14;
-    ringPath.receiveShadow = true;
-    scene.add(ringPath);
+    void loadCampusHdri(renderer)
+      .then((res) => {
+        if (disposed) {
+          res.dispose();
+          return;
+        }
+        hdriDisposer = res.dispose;
+        scene.environment = res.envTexture;
+        scene.background = res.envTexture;
+        scene.backgroundBlurriness = 0.04;
+      })
+      .catch(() => {});
 
-    // Helper: create a stone walkway connecting two points
-    const addWalkway = (x1: number, z1: number, x2: number, z2: number, width = 1.1) => {
-      const dx = x2 - x1;
-      const dz = z2 - z1;
-      const len = Math.hypot(dx, dz);
-      const pathGeo = new THREE.BoxGeometry(width, 0.14, len);
-      const pathMesh = new THREE.Mesh(pathGeo, matCream);
-      pathMesh.position.set((x1 + x2) / 2, 0.09, (z1 + z2) / 2);
-      pathMesh.rotation.y = Math.atan2(dx, dz);
-      pathMesh.receiveShadow = true;
-      scene.add(pathMesh);
-    };
+    // Shared 1K PBR Texture Sets
+    const grassPbr = loadPbrSet("leafy_grass", 26, 26);
+    const granitePbr = loadPbrSet("granite_tile_04", 12, 12);
+    const travertinePbr = loadPbrSet("beige_wall_001", 3, 2);
+    const concretePbr = loadPbrSet("concrete_wall_008", 3, 2);
+    const oakPbr = loadPbrSet("oak_veneer_01", 3, 2);
+    const waterNormalTex = createWaterNormalTexture(5, 8);
+    const aoTexture = createContactShadowTexture();
 
-    // Helper: stylized architectural tree
-    const addTree = (x: number, z: number, scale = 1) => {
-      const treeGroup = new THREE.Group();
-      const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11 * scale, 0.16 * scale, 1.1 * scale, 8),
-        matWood
-      );
-      trunk.position.y = 0.55 * scale;
-      trunk.castShadow = true;
+    [grassPbr, granitePbr, travertinePbr, concretePbr, oakPbr].forEach((set) =>
+      disposables.push(set.map, set.normalMap, set.roughnessMap)
+    );
+    disposables.push(waterNormalTex, aoTexture);
 
-      const canopyA = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.82 * scale, 0),
-        matDeepGreen
-      );
-      canopyA.position.y = 1.55 * scale;
-      canopyA.castShadow = true;
-
-      const canopyB = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.56 * scale, 0),
-        matGreenLawn
-      );
-      canopyB.position.set(0.35 * scale, 1.25 * scale, 0.25 * scale);
-      canopyB.castShadow = true;
-
-      treeGroup.add(trunk, canopyA, canopyB);
-      treeGroup.position.set(x, 0.1, z);
-      scene.add(treeGroup);
-    };
-
-    const treeCoords: [number, number, number][] = [
-      [-14.5, 6.0, 1.05], [-14.2, -5.5, 0.95], [-9.2, -13.2, 1.1],
-      [-1.0, -14.2, 0.9], [9.5, -12.8, 1.05], [15.0, -6.2, 1.0],
-      [14.8, 3.2, 1.15], [13.5, 11.2, 0.95], [6.5, 14.5, 1.0],
-      [-4.2, 14.2, 1.08], [-12.8, 11.5, 0.9], [-6.2, 4.2, 0.8],
-      [5.5, -4.5, 0.85], [6.2, 4.2, 0.82], [-5.2, -5.2, 0.78],
-    ];
-    treeCoords.forEach(([tx, tz, sc]) => addTree(tx, tz, sc));
-
-    // =========================================================================
-    // 8 Interactive Architectural Landmarks
-    // =========================================================================
-    const interactiveTargets: THREE.Object3D[] = [];
-    const highlightRings: THREE.Mesh[] = [];
-    const signatureSculptureParts: THREE.Object3D[] = [];
-
-    const registerBuilding = (
-      group: THREE.Group,
-      chapterIndex: number,
-      x: number,
-      z: number,
-      ringRadius = 2.9
-    ) => {
-      group.position.set(x, 0.12, z);
-
-      // Stepped stone foundation plinth
-      const plinth = new THREE.Mesh(
-        new THREE.CylinderGeometry(ringRadius * 0.92, ringRadius, 0.22, 32),
-        matDarkStone
-      );
-      plinth.position.y = 0.11;
-      plinth.receiveShadow = true;
-      plinth.castShadow = true;
-      group.add(plinth);
-
-      // Subtle hover/active brass ring on ground
-      const ringGeo = new THREE.RingGeometry(ringRadius * 1.02, ringRadius * 1.12, 48);
-      const ringMat = new THREE.MeshBasicMaterial({
+    const materials: CampusPbrMaterials = {
+      travertine: new THREE.MeshStandardMaterial({
+        map: travertinePbr.map,
+        normalMap: travertinePbr.normalMap,
+        roughnessMap: travertinePbr.roughnessMap,
+        roughness: 0.85,
+        metalness: 0.04,
+      }),
+      concrete: new THREE.MeshStandardMaterial({
+        map: concretePbr.map,
+        normalMap: concretePbr.normalMap,
+        roughnessMap: concretePbr.roughnessMap,
+        roughness: 0.82,
+        metalness: 0.06,
+      }),
+      oak: new THREE.MeshStandardMaterial({
+        map: oakPbr.map,
+        normalMap: oakPbr.normalMap,
+        roughnessMap: oakPbr.roughnessMap,
+        roughness: 0.65,
+        metalness: 0.04,
+      }),
+      granite: new THREE.MeshStandardMaterial({
+        map: granitePbr.map,
+        normalMap: granitePbr.normalMap,
+        roughnessMap: granitePbr.roughnessMap,
+        roughness: 0.72,
+        metalness: 0.08,
+      }),
+      steel: new THREE.MeshStandardMaterial({
+        color: 0x2c3438,
+        roughness: 0.36,
+        metalness: 0.78,
+      }),
+      basalt: new THREE.MeshStandardMaterial({
+        color: 0x262928,
+        roughness: 0.58,
+        metalness: 0.25,
+      }),
+      terracotta: new THREE.MeshStandardMaterial({
         color: 0xc65d3b,
-        side: THREE.DoubleSide,
+        roughness: 0.72,
+        metalness: 0.08,
+      }),
+      brass: new THREE.MeshStandardMaterial({
+        color: 0xc99c49,
+        roughness: 0.28,
+        metalness: 0.86,
+      }),
+      glass: new THREE.MeshPhysicalMaterial({
+        color: 0xdff0f5,
+        transmission: 0.76,
+        opacity: 0.5,
         transparent: true,
-        opacity: 0.0,
-      });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.06;
-      group.add(ring);
-      highlightRings[chapterIndex] = ring;
+        roughness: 0.08,
+        metalness: 0.05,
+        ior: 1.5,
+        reflectivity: 0.78,
+        depthWrite: false,
+      }),
+      warmInteriorWall: new THREE.MeshStandardMaterial({
+        color: 0xf4eee3,
+        roughness: 0.82,
+        metalness: 0.02,
+      }),
+      warmCoveLight: new THREE.MeshBasicMaterial({
+        color: 0xfff3db,
+      }),
+      labFloor: new THREE.MeshStandardMaterial({
+        map: granitePbr.map,
+        normalMap: granitePbr.normalMap,
+        color: 0xebebe6,
+        roughness: 0.55,
+        metalness: 0.12,
+      }),
+      water: new THREE.MeshPhysicalMaterial({
+        color: 0x45736e,
+        normalMap: waterNormalTex,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughness: 0.1,
+        metalness: 0.12,
+        reflectivity: 0.92,
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.08,
+      }),
+      turf: new THREE.MeshStandardMaterial({
+        map: grassPbr.map,
+        normalMap: grassPbr.normalMap,
+        roughnessMap: grassPbr.roughnessMap,
+        roughness: 0.92,
+        metalness: 0.02,
+      }),
+    };
 
-      // Tag all meshes inside for raycasting
-      group.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.userData.chapterIndex = chapterIndex;
-          child.castShadow = true;
-          child.receiveShadow = true;
+    Object.values(materials).forEach((m) => disposables.push(m));
+
+    // =========================================================================
+    // 1. NATURAL EARTH TERRAIN, ROLLING HILLS, GRASS, CLOUDS, TREES & PATHS
+    // =========================================================================
+    const natureWorld = buildNaturalEarthEnvironment(
+      scene,
+      materials,
+      colliders,
+      isDisposed
+    );
+
+    const landscape = new THREE.Group();
+
+    const spineWalk = new THREE.Mesh(
+      new THREE.BoxGeometry(9.2, 0.08, 66),
+      materials.granite
+    );
+    spineWalk.position.set(0, 0.04, 4);
+    spineWalk.receiveShadow = true;
+    landscape.add(spineWalk);
+
+    [-4, 18].forEach((zAxis) => {
+      const cross = new THREE.Mesh(
+        new THREE.BoxGeometry(40, 0.08, 5.2),
+        materials.granite
+      );
+      cross.position.set(0, 0.04, zAxis);
+      cross.receiveShadow = true;
+      landscape.add(cross);
+    });
+
+    const canalRim = new THREE.Mesh(
+      new THREE.BoxGeometry(3.4, 0.14, 22),
+      materials.basalt
+    );
+    canalRim.position.set(0, 0.07, -6);
+    const canalWater = new THREE.Mesh(
+      new THREE.BoxGeometry(2.8, 0.16, 21.4),
+      materials.water
+    );
+    canalWater.position.set(0, 0.08, -6);
+    landscape.add(canalRim, canalWater);
+    colliders.push({ minX: -1.7, maxX: 1.7, minZ: -17.0, maxZ: 5.0 });
+
+    const gardenBeds: [number, number, number, number][] = [
+      [-9.5, -15, 7.2, 6.2],
+      [9.5, -15, 7.2, 6.2],
+      [-9.5, 7, 7.2, 6.2],
+      [9.5, 7, 7.2, 6.2],
+    ];
+    gardenBeds.forEach(([x, z, w, d]) => {
+      const curb = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.35, 0.24, d + 0.35),
+        materials.basalt
+      );
+      curb.position.set(x, 0.12, z);
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(w, 0.28, d), materials.turf);
+      bed.position.set(x, 0.14, z);
+      landscape.add(curb, bed);
+    });
+
+    scene.add(landscape);
+
+    // =========================================================================
+    // 2. SIX CAMPUS SPACES WITH INTERIOR LIGHTING & COLLISION GEOMETRY
+    // =========================================================================
+    const hookCtx: BuildingHookContext = {
+      materials,
+      aoTexture,
+      disposables,
+      animatedParts,
+      slidingDoors,
+      exhibitMarkers,
+      colliders,
+      floorZones,
+    };
+
+    const builders: Record<
+      CampusSpaceId,
+      (ctx: BuildingHookContext, isDisposed: () => boolean) => THREE.Group
+    > = {
+      entrance: buildCampusEntrancePlaza,
+      "tech-projects": buildTechProjectsHall,
+      "research-lab": buildResearchInnovationLab,
+      experience: buildExperienceHall,
+      education: buildEducationPavilion,
+      journey: buildJourneyGallery,
+    };
+
+    Object.values(CAMPUS_SPACES).forEach((space) => {
+      const group = builders[space.id](hookCtx, isDisposed);
+      group.position.set(...space.position);
+      group.rotation.y = space.rotationY;
+
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.castShadow = mesh.material !== materials.glass;
+          mesh.receiveShadow = true;
+          if (!mesh.userData.spaceId) {
+            mesh.userData.spaceId = space.id;
+          }
+          interactiveRoots.push(mesh);
         }
       });
 
+      if (space.id !== "entrance") {
+        const lightMain = new THREE.PointLight(0xfff1dc, 14, 22, 1.35);
+        lightMain.position.set(0, 4.35, -0.4);
+        const lightRear = new THREE.PointLight(0xfff5e4, 7.5, 16, 1.4);
+        lightRear.position.set(0, 3.8, -2.8);
+        group.add(lightMain, lightRear);
+      }
+
       scene.add(group);
-      interactiveTargets.push(group);
-      addWalkway(0, 1.5, x, z, 0.95);
-    };
-
-    // 01. Welcome Pavilion (-9.5, 8.5) + Recurring Architectural Signature Sculpture
-    {
-      const g = new THREE.Group();
-      const colGeo = new THREE.CylinderGeometry(0.14, 0.16, 2.3, 12);
-      const colOffsets: [number, number][] = [
-        [-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6],
-        [0, -1.7], [0, 1.7],
-      ];
-      colOffsets.forEach(([cx, cz]) => {
-        const col = new THREE.Mesh(colGeo, matCream);
-        col.position.set(cx, 1.35, cz);
-        g.add(col);
-      });
-
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.24, 4.2), matWood);
-      canopy.position.y = 2.62;
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(4.35, 0.1, 4.35), matTerracotta);
-      trim.position.y = 2.78;
-      g.add(canopy, trim);
-
-      // Architectural "Digital Signature" centerpiece sculpture
-      const sigRingA = new THREE.Mesh(
-        new THREE.TorusGeometry(0.75, 0.055, 16, 48),
-        matTerracotta
-      );
-      sigRingA.position.y = 1.45;
-      const sigRingB = new THREE.Mesh(
-        new THREE.TorusGeometry(0.54, 0.04, 16, 48),
-        matBrass
-      );
-      sigRingB.position.y = 1.45;
-      sigRingB.rotation.x = Math.PI / 3;
-      const sigCore = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.24, 0),
-        matDeepGreen
-      );
-      sigCore.position.y = 1.45;
-      g.add(sigRingA, sigRingB, sigCore);
-      signatureSculptureParts.push(sigRingA, sigRingB, sigCore);
-
-      registerBuilding(g, 0, -9.5, 8.5, 3.1);
-    }
-
-    // 02. Personal Studio (-11.0, -1.5)
-    {
-      const g = new THREE.Group();
-      const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 2.8), matCream);
-      base.position.y = 1.25;
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2.8, 3.1), matTerracotta);
-      fin.position.set(-1.55, 1.6, 0);
-      const skylight = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.65, 1.8), matGlass);
-      skylight.position.set(0.25, 2.6, 0);
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.2, 3.1), matWood);
-      roof.position.set(0, 2.35, 0);
-      g.add(base, fin, skylight, roof);
-      registerBuilding(g, 1, -11.0, -1.5, 2.8);
-    }
-
-    // 03. University Campus (-5.5, -10.5)
-    {
-      const g = new THREE.Group();
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.0, 3.2), matCream);
-      wingL.position.set(-1.3, 1.2, 0.2);
-      const wingR = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.0, 3.2), matCream);
-      wingR.position.set(1.3, 1.2, 0.2);
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 1.6), matWood);
-      bridge.position.set(0, 1.5, -0.6);
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(0.95, 4.3, 0.95), matCream);
-      tower.position.set(0, 2.35, -0.9);
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.75, 1.0, 4), matTerracotta);
-      spire.position.set(0, 5.0, -0.9);
-      spire.rotation.y = Math.PI / 4;
-      const clockFace = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.08, 16), matCharcoal);
-      clockFace.rotation.x = Math.PI / 2;
-      clockFace.position.set(0, 3.85, -0.4);
-      g.add(wingL, wingR, bridge, tower, spire, clockFace);
-      registerBuilding(g, 2, -5.5, -10.5, 3.3);
-    }
-
-    // 04. Innovation Centre (4.5, -11.0) — 4-bay sawtooth pavilion
-    {
-      const g = new THREE.Group();
-      const mainHall = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.8, 2.8), matCream);
-      mainHall.position.y = 1.1;
-      g.add(mainHall);
-
-      for (let b = 0; b < 4; b++) {
-        const bayX = -1.65 + b * 1.1;
-        const sawRoof = new THREE.Mesh(
-          new THREE.BoxGeometry(1.0, 0.75, 2.9),
-          b % 2 === 0 ? matTerracotta : matWarmOrange
-        );
-        sawRoof.position.set(bayX, 2.25, 0);
-        sawRoof.rotation.z = 0.24;
-        const louver = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.5, 2.9), matWood);
-        louver.position.set(bayX + 0.45, 1.15, 0);
-        g.add(sawRoof, louver);
-      }
-      registerBuilding(g, 3, 4.5, -11.0, 3.4);
-    }
-
-    // 05. Engineering Workshop (11.5, -3.0) — Rotunda with brass orbital skylight
-    {
-      const g = new THREE.Group();
-      const rotunda = new THREE.Mesh(
-        new THREE.CylinderGeometry(2.1, 2.2, 2.2, 24),
-        matCream
-      );
-      rotunda.position.y = 1.3;
-      const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(2.05, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2),
-        matGlass
-      );
-      dome.position.y = 2.38;
-      const collar = new THREE.Mesh(
-        new THREE.TorusGeometry(2.08, 0.1, 12, 36),
-        matWood
-      );
-      collar.rotation.x = Math.PI / 2;
-      collar.position.y = 2.4;
-      const orbRing = new THREE.Mesh(
-        new THREE.TorusGeometry(1.4, 0.045, 12, 36),
-        matBrass
-      );
-      orbRing.position.y = 3.55;
-      orbRing.rotation.x = Math.PI / 4;
-      g.add(rotunda, dome, collar, orbRing);
-      signatureSculptureParts.push(orbRing);
-      registerBuilding(g, 4, 11.5, -3.0, 3.0);
-    }
-
-    // 06. Research Library (10.5, 7.5) — Stepped stone sanctuary with timber fins
-    {
-      const g = new THREE.Group();
-      const tier1 = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.4, 3.2), matCream);
-      tier1.position.y = 0.9;
-      const tier2 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 2.3), matStone);
-      tier2.position.y = 2.25;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.22, 2.6), matTerracotta);
-      roof.position.y = 3.1;
-      g.add(tier1, tier2, roof);
-
-      for (let f = -3; f <= 3; f++) {
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 0.22), matWood);
-        fin.position.set(f * 0.45, 1.0, 1.65);
-        g.add(fin);
-      }
-      registerBuilding(g, 5, 10.5, 7.5, 3.1);
-    }
-
-    // 07. Achievement Gallery (2.0, 11.5) — Terracotta arch & colonnade
-    {
-      const g = new THREE.Group();
-      const gallery = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.9, 2.4), matCream);
-      gallery.position.y = 1.15;
-      const archL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.5, 0.6), matTerracotta);
-      archL.position.set(-1.1, 1.45, 1.45);
-      const archR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.5, 0.6), matTerracotta);
-      archR.position.set(1.1, 1.45, 1.45);
-      const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.42, 0.72), matTerracotta);
-      lintel.position.set(0, 2.75, 1.45);
-      const crest = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.25, 0.25), matBrass);
-      crest.position.set(0, 3.08, 1.45);
-      g.add(gallery, archL, archR, lintel, crest);
-      registerBuilding(g, 6, 2.0, 11.5, 3.1);
-    }
-
-    // 08. Open Courtyard (0.0, 1.5) — Central gathering amphitheater & reflecting basin
-    {
-      const g = new THREE.Group();
-      const basinRim = new THREE.Mesh(
-        new THREE.TorusGeometry(2.15, 0.18, 12, 40),
-        matCream
-      );
-      basinRim.rotation.x = Math.PI / 2;
-      basinRim.position.y = 0.25;
-
-      const waterDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(2.05, 36),
-        new THREE.MeshStandardMaterial({
-          color: 0x8ea393,
-          roughness: 0.18,
-          metalness: 0.25,
-        })
-      );
-      waterDisc.rotation.x = -Math.PI / 2;
-      waterDisc.position.y = 0.22;
-
-      // Central signature totem echoing Welcome Pavilion
-      const totemBase = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.32, 0.45, 0.9, 16),
-        matTerracotta
-      );
-      totemBase.position.y = 0.65;
-      const totemOrb = new THREE.Mesh(
-        new THREE.TorusGeometry(0.65, 0.045, 14, 42),
-        matBrass
-      );
-      totemOrb.position.y = 1.6;
-      g.add(basinRim, waterDisc, totemBase, totemOrb);
-      signatureSculptureParts.push(totemOrb);
-
-      // Pergola arc benches
-      for (let s = 0; s < 4; s++) {
-        const ang = (s / 4) * Math.PI * 2 + Math.PI / 4;
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.35, 0.48), matWood);
-        bench.position.set(Math.cos(ang) * 3.1, 0.36, Math.sin(ang) * 3.1);
-        bench.rotation.y = -ang + Math.PI / 2;
-        g.add(bench);
-      }
-
-      registerBuilding(g, 7, 0.0, 1.5, 3.9);
-    }
-
-    // Subtle warm sunlit dust motes (very restrained)
-    const moteCount = isMobile ? 45 : 90;
-    const motePos = new Float32Array(moteCount * 3);
-    for (let i = 0; i < moteCount; i++) {
-      motePos[i * 3] = (Math.random() - 0.5) * 32;
-      motePos[i * 3 + 1] = 1.0 + Math.random() * 8;
-      motePos[i * 3 + 2] = (Math.random() - 0.5) * 32;
-    }
-    const moteGeo = new THREE.BufferGeometry();
-    moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
-    const moteMat = new THREE.PointsMaterial({
-      color: 0xd4a84f,
-      size: 0.09,
-      transparent: true,
-      opacity: 0.42,
+      buildingGroups.set(space.id, group);
     });
-    const motes = new THREE.Points(moteGeo, moteMat);
-    scene.add(motes);
+
+    playerRef.current.floorZones = floorZones;
+
+    // Landmark beacons & glowing entrance threshold strips for selective hover highlighting
+    const aerialIndicators = new Map<CampusSpaceId, THREE.Mesh>();
+    const entranceThresholdStrips = new Map<CampusSpaceId, THREE.Mesh>();
+
+    CAMPUS_BUILDING_LIST.forEach((bldg) => {
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(bldg.accentHex),
+        emissive: new THREE.Color(bldg.accentHex),
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+        metalness: 0.4,
+      });
+      disposables.push(ringMat);
+      const pin = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.45, 0),
+        ringMat
+      );
+      pin.position.set(bldg.position[0], 7.4, bldg.position[2]);
+      pin.userData.spaceId = bldg.id;
+      interactiveRoots.push(pin);
+      scene.add(pin);
+      aerialIndicators.set(bldg.id, pin);
+
+      // Luminous doorway guide strip on terrace entrance
+      const stripMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(bldg.accentHex),
+        emissive: new THREE.Color(bldg.accentHex),
+        emissiveIntensity: 0.25,
+        roughness: 0.4,
+      });
+      disposables.push(stripMat);
+      const stripPos = localToWorld(bldg, [0, 0.39, 4.45]);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(3.2, 0.04, 0.35),
+        stripMat
+      );
+      strip.position.copy(stripPos);
+      strip.rotation.y = bldg.rotationY;
+      strip.userData.spaceId = bldg.id;
+      interactiveRoots.push(strip);
+      scene.add(strip);
+      entranceThresholdStrips.set(bldg.id, strip);
+    });
 
     // =========================================================================
-    // Raycasting (Hover & Click Landmarks) + Pointer Parallax
+    // 3. CAMPUS STREET LAMPS
+    // =========================================================================
+    [
+      [-5.2, -16],
+      [5.2, -16],
+      [-5.2, 4],
+      [5.2, 4],
+      [-5.2, 22],
+      [5.2, 22],
+    ].forEach(([lx, lz]) => {
+      void instantiateStaticModel(
+        "/assets/models/street_lamp_01/street_lamp_01.gltf",
+        3.9
+      )
+        .then((lamp) => {
+          if (disposed) return;
+          lamp.position.set(lx, 0, lz);
+          scene.add(lamp);
+        })
+        .catch(() => {});
+    });
+
+    // =========================================================================
+    // 4. LIVING CAMPUS POPULATION (LOD + VARIED CLOTHED ACTORS)
+    // =========================================================================
+    let campusPopulation: CampusPopulationSystem | null = null;
+
+    void loadCampusHumanAssets(1.55)
+      .then((assets: HumanRigAssets) => {
+        if (disposed) return;
+        campusPopulation = populateCampusLife(scene, buildingGroups, assets);
+      })
+      .catch(() => {});
+
+    // =========================================================================
+    // 5. POINTER-LOCK MOUSE-LOOK + CLICK INTERACTION
     // =========================================================================
     const raycaster = new THREE.Raycaster();
-    const pointerNDC = new THREE.Vector2(0, 0);
-    const pointerSmooth = new THREE.Vector2(0, 0);
-    let currentHovered: number | null = null;
+    const pointerNdc = new THREE.Vector2();
+
+    let isDragging = false;
+    let dragDistance = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+
+    const hitTest = (clientX: number, clientY: number) => {
+      if (document.pointerLockElement === renderer.domElement) {
+        pointerNdc.set(0, 0);
+      } else {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      }
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(interactiveRoots, false);
+      return hits[0]?.object ?? null;
+    };
+
+    const onPointerLockChange = () => {
+      const locked = document.pointerLockElement === renderer.domElement;
+      setPointerLocked(locked);
+      renderer.domElement.style.cursor = locked ? "none" : "default";
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (document.pointerLockElement === renderer.domElement) return;
+      isDragging = true;
+      dragDistance = 0;
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+    };
 
     const onPointerMove = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      pointerNDC.set(nx, ny);
+      const st = stateRef.current;
 
-      raycaster.setFromCamera(pointerNDC, camera);
-      const hits = raycaster.intersectObjects(interactiveTargets, true);
-      const hitChapter =
-        hits.length > 0 && typeof hits[0].object.userData.chapterIndex === "number"
-          ? (hits[0].object.userData.chapterIndex as number)
-          : null;
+      // 1) Pointer Lock Mouselook (separate from WASD, spike-guarded & pitch-clamped)
+      if (document.pointerLockElement === renderer.domElement) {
+        const sens = st.mouseSensitivity * 0.0021;
+        const dx = THREE.MathUtils.clamp(e.movementX, -100, 100);
+        const dy = THREE.MathUtils.clamp(e.movementY, -100, 100);
+        playerRef.current.targetYaw -= dx * sens;
+        playerRef.current.targetPitch = THREE.MathUtils.clamp(
+          playerRef.current.targetPitch - dy * sens,
+          -1.18,
+          1.18
+        );
+      } else if (isDragging) {
+        const dx = e.clientX - lastClientX;
+        const dy = e.clientY - lastClientY;
+        dragDistance += Math.hypot(dx, dy);
+        lastClientX = e.clientX;
+        lastClientY = e.clientY;
 
-      if (hitChapter !== currentHovered) {
-        currentHovered = hitChapter;
-        setHoveredLandmark(hitChapter);
-        document.body.style.cursor = hitChapter !== null ? "pointer" : "auto";
-      }
-
-      if (hitChapter !== null) {
-        setTooltipPos({ x: e.clientX, y: e.clientY });
-      } else {
-        setTooltipPos(null);
-      }
-    };
-
-    const onClick = (e: MouseEvent) => {
-      // Only trigger 3D building click if click landed on canvas / non-interactive overlay
-      const targetEl = e.target as HTMLElement | null;
-      if (targetEl && targetEl.closest("a, button, input, textarea, select, [role='tab']")) {
+        if (st.viewState !== "welcome" && st.activeExhibitIndex === null) {
+          const sens = st.mouseSensitivity * 0.003;
+          playerRef.current.targetYaw -= dx * sens;
+          playerRef.current.targetPitch = THREE.MathUtils.clamp(
+            playerRef.current.targetPitch - dy * sens,
+            -1.18,
+            1.18
+          );
+        }
+        renderer.domElement.style.cursor = "grabbing";
         return;
       }
-      const rect = renderer.domElement.getBoundingClientRect();
-      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
-      const hits = raycaster.intersectObjects(interactiveTargets, true);
-      if (hits.length > 0 && typeof hits[0].object.userData.chapterIndex === "number") {
-        navigateToChapter(hits[0].object.userData.chapterIndex as number);
+
+      // 2) Raycast interactive buildings / exhibits cleanly
+      const hit = hitTest(e.clientX, e.clientY);
+      if (!hit) {
+        if (document.pointerLockElement !== renderer.domElement) {
+          renderer.domElement.style.cursor = "default";
+        }
+        if (st.hoveredSpace !== null) st.setHoveredSpace(null);
+        if (st.hoveredExhibit !== null) st.setHoveredExhibit(null);
+        return;
+      }
+
+      const spaceId = hit.userData.spaceId as CampusSpaceId | undefined;
+      const exhibitIdx = hit.userData.exhibitIndex as number | undefined;
+
+      if (typeof exhibitIdx === "number" && spaceId) {
+        const ex = CAMPUS_SPACES[spaceId].exhibits[exhibitIdx];
+        if (document.pointerLockElement !== renderer.domElement) {
+          renderer.domElement.style.cursor = "pointer";
+        }
+        st.setHoveredExhibit({
+          spaceId,
+          exhibitIndex: exhibitIdx,
+          label: ex?.label ?? "Exhibit",
+          sublabel: ex?.sublabel ?? "Interactive Showcase",
+        });
+        if (st.hoveredSpace !== null) st.setHoveredSpace(null);
+      } else if (spaceId && st.viewState !== "interior") {
+        if (document.pointerLockElement !== renderer.domElement) {
+          renderer.domElement.style.cursor = "pointer";
+        }
+        st.setHoveredSpace(spaceId);
+        if (st.hoveredExhibit !== null) st.setHoveredExhibit(null);
+      } else {
+        if (document.pointerLockElement !== renderer.domElement) {
+          renderer.domElement.style.cursor = "default";
+        }
+        if (st.hoveredSpace !== null) st.setHoveredSpace(null);
+        if (st.hoveredExhibit !== null) st.setHoveredExhibit(null);
       }
     };
 
+    const onPointerUp = (e: PointerEvent) => {
+      const locked = document.pointerLockElement === renderer.domElement;
+      const wasClick = locked || (isDragging && dragDistance < 7);
+      isDragging = false;
+      if (!locked) {
+        renderer.domElement.style.cursor = "default";
+      }
+      if (!wasClick) return;
+
+      const st = stateRef.current;
+      const hit = hitTest(e.clientX, e.clientY);
+
+      if (hit) {
+        const spaceId = hit.userData.spaceId as CampusSpaceId | undefined;
+        const exhibitIdx = hit.userData.exhibitIndex as number | undefined;
+
+        if (typeof exhibitIdx === "number" && spaceId) {
+          if (st.activeSpace !== spaceId) {
+            const p = playerRef.current;
+            if (st.viewState === "campus") {
+              st.saveCurrentCampusPose([p.pos.x, 0.08, p.pos.z], p.currentYaw);
+            }
+            st.enterBuilding(spaceId, exhibitIdx);
+          } else {
+            st.selectExhibit(exhibitIdx);
+          }
+          return;
+        }
+
+        if (spaceId && st.viewState !== "interior") {
+          const p = playerRef.current;
+          if (st.viewState === "campus") {
+            st.saveCurrentCampusPose([p.pos.x, 0.08, p.pos.z], p.currentYaw);
+          }
+          st.enterBuilding(spaceId, spaceId === "entrance" ? 0 : null);
+          return;
+        }
+      }
+
+      // Request Pointer Lock only on fine-pointer desktop/laptop devices
+      const isFinePointer =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(hover: hover) and (pointer: fine)").matches;
+      if (
+        isFinePointer &&
+        !locked &&
+        st.viewState !== "welcome" &&
+        st.activeExhibitIndex === null
+      ) {
+        try {
+          renderer.domElement.requestPointerLock();
+        } catch {
+          // Graceful drag-look remains active if blocked
+        }
+      }
+    };
+
+    document.addEventListener("pointerlockchange", onPointerLockChange);
+    renderer.domElement.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+
     const onResize = () => {
-      if (!container) return;
-      const w = container.clientWidth;
-      const h = Math.max(container.clientHeight, 1);
+      if (!container || disposed) return;
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
-
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("click", onClick);
     window.addEventListener("resize", onResize);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+
+    // =========================================================================
+    // 6. MAIN SIMULATION LOOP & LANDMARK SCREEN PROJECTION
+    // =========================================================================
     const clock = new THREE.Clock();
-    const currLook = new THREE.Vector3(-8.5, 1.2, 7.5);
-    let frameId = 0;
+    let rafId = 0;
+    let lastZoneTitle = "";
+    const projVec = new THREE.Vector3();
 
-    const renderFrame = () => {
-      const elapsed = clock.getElapsedTime();
-      pointerSmooth.lerp(pointerNDC, 0.05);
+    const landmarkAnchors = CAMPUS_BUILDING_LIST.map((b) => ({
+      spaceId: b.id,
+      label: b.shortLabel,
+      numberLabel: b.numberLabel,
+      doorWorld: localToWorld(b, [0, 3.8, 4.1]),
+    }));
 
-      let targetPos: [number, number, number];
-      let targetLook: [number, number, number];
-
-      if (overviewRef.current) {
-        targetPos = [
-          OVERVIEW_POSE.pos[0] + pointerSmooth.x * 3.2,
-          OVERVIEW_POSE.pos[1],
-          OVERVIEW_POSE.pos[2] - pointerSmooth.y * 2.2,
-        ];
-        targetLook = OVERVIEW_POSE.look;
-      } else {
-        const cf = THREE.MathUtils.clamp(
-          scrollStateRef.current.chapterFloat,
-          0,
-          CAMERA_POSES.length - 1
-        );
-        const iA = Math.floor(cf);
-        const iB = Math.min(iA + 1, CAMERA_POSES.length - 1);
-        const frac = cf - iA;
-        targetPos = lerpTuple(CAMERA_POSES[iA].pos, CAMERA_POSES[iB].pos, frac);
-        targetLook = lerpTuple(CAMERA_POSES[iA].look, CAMERA_POSES[iB].look, frac);
-
-        targetPos[0] += pointerSmooth.x * 0.55;
-        targetPos[1] += pointerSmooth.y * 0.32;
+    const sampleFloorHeight = (
+      x: number,
+      z: number
+    ): { y: number; zoneName: string; spaceId: CampusSpaceId | null } => {
+      for (let i = 0; i < floorZones.length; i++) {
+        const fz = floorZones[i];
+        if (x >= fz.minX && x <= fz.maxX && z >= fz.minZ && z <= fz.maxZ) {
+          return {
+            y: Math.max(0.08, fz.floorY),
+            zoneName: CAMPUS_SPACES[fz.spaceId].title,
+            spaceId: fz.spaceId,
+          };
+        }
       }
+      return { y: 0.08, zoneName: "Main Campus Courtyard", spaceId: null };
+    };
 
-      const damp = reducedMotion ? 1 : 0.055;
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetPos[0], damp);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetPos[1], damp);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetPos[2], damp);
+    const animate = () => {
+      if (disposed) return;
+      rafId = window.requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.elapsedTime;
+      const st = stateRef.current;
+      const p = playerRef.current;
 
-      currLook.x = THREE.MathUtils.lerp(currLook.x, targetLook[0], damp);
-      currLook.y = THREE.MathUtils.lerp(currLook.y, targetLook[1], damp);
-      currLook.z = THREE.MathUtils.lerp(currLook.z, targetLook[2], damp);
-      camera.lookAt(currLook);
+      natureWorld.update(dt, elapsed, reducedMotion);
 
-      // Gentle signature monument rotation
       if (!reducedMotion) {
-        signatureSculptureParts.forEach((part, idx) => {
-          part.rotation.y = elapsed * (0.4 + idx * 0.08);
-          if (idx % 2 === 1) {
-            part.rotation.x = Math.PI / 3 + Math.sin(elapsed * 0.6) * 0.14;
+        campusPopulation?.update(dt, elapsed, p.pos);
+        waterNormalTex.offset.y = (elapsed * 0.024) % 1;
+        waterNormalTex.offset.x = Math.sin(elapsed * 0.25) * 0.014;
+
+        animatedParts.forEach((part, idx) => {
+          if (idx < 2) {
+            part.rotation.y += dt * (idx === 0 ? 0.28 : -0.36);
+            part.rotation.z = Math.sin(elapsed * 0.6 + idx) * 0.12;
+          } else {
+            part.rotation.y = Math.sin(elapsed * 0.75 + idx) * 0.35;
           }
         });
-        motes.rotation.y = elapsed * 0.025;
       }
 
-      // Highlight hovered/active landmark ring
-      const activeIdx = Math.round(scrollStateRef.current.chapterFloat);
-      highlightRings.forEach((ring, idx) => {
-        if (!ring) return;
-        const mat = ring.material as THREE.MeshBasicMaterial;
-        const targetOp =
-          currentHovered === idx ? 0.85 : activeIdx === idx ? 0.42 : 0.0;
-        mat.opacity = THREE.MathUtils.lerp(mat.opacity, targetOp, 0.12);
+      // Selective Highlight: Highlight ONLY hovered exhibit beacon/ring
+      exhibitMarkers.forEach((mk, idx) => {
+        mk.ring.visible = true;
+        mk.beacon.visible = true;
+        if (!reducedMotion) {
+          mk.beacon.rotation.y += dt * 1.3;
+        }
+        const isHovered =
+          st.hoveredExhibit?.spaceId === mk.spaceId &&
+          st.hoveredExhibit?.exhibitIndex === mk.exhibitIndex;
+        const isSelected =
+          st.activeSpace === mk.spaceId &&
+          st.activeExhibitIndex === mk.exhibitIndex;
+        const bump = isHovered || isSelected;
+        mk.beacon.position.y =
+          (mk.spaceId === "entrance" ? 0.22 : 0.44) +
+          (bump ? 1.92 : 1.55) +
+          (reducedMotion ? 0 : Math.sin(elapsed * 2.4 + idx) * 0.07);
+        const s = isHovered ? 1.48 : isSelected ? 1.32 : 0.92;
+        mk.ring.scale.set(s, s, 1);
+        (mk.beacon.material as THREE.MeshStandardMaterial).emissiveIntensity =
+          isHovered ? 1.15 : isSelected ? 0.85 : 0.38;
       });
 
+      // Selective Highlight: Highlight ONLY hovered building beacon & doorway threshold
+      aerialIndicators.forEach((pin, bldgId) => {
+        const showPin = st.viewState === "welcome" || st.viewState === "campus";
+        pin.visible = showPin;
+        const isHovered = st.hoveredSpace === bldgId;
+        if (showPin) {
+          if (!reducedMotion) pin.rotation.y += dt * 1.1;
+          pin.position.y =
+            (isHovered ? 8.1 : 7.3) +
+            (reducedMotion ? 0 : Math.sin(elapsed * 2.1) * 0.18);
+          pin.scale.setScalar(isHovered ? 1.48 : 0.95);
+          (pin.material as THREE.MeshStandardMaterial).emissiveIntensity =
+            isHovered ? 1.1 : 0.35;
+        }
+        const strip = entranceThresholdStrips.get(bldgId);
+        if (strip) {
+          (strip.material as THREE.MeshStandardMaterial).emissiveIntensity =
+            isHovered ? 1.15 : 0.28;
+        }
+      });
+
+      // Automatic Proximity Sliding Entrance Doors
+      slidingDoors.forEach((pair) => {
+        const bldg = CAMPUS_SPACES[pair.spaceId];
+        const doorWorld = localToWorld(bldg, [0, 0.5, 3.85]);
+        const playerNear =
+          Math.hypot(p.pos.x - doorWorld.x, p.pos.z - doorWorld.z) < 7.2;
+        const openByClick =
+          (st.viewState === "approaching" || st.viewState === "interior") &&
+          st.activeSpace === pair.spaceId;
+        const open = Boolean(playerNear || openByClick);
+        const targetOffset = open ? 1.3 : 0;
+        pair.leftLeaf.position.x = THREE.MathUtils.lerp(
+          pair.leftLeaf.position.x,
+          pair.leftClosedX - targetOffset,
+          1 - Math.exp(-6.5 * dt)
+        );
+        pair.rightLeaf.position.x = THREE.MathUtils.lerp(
+          pair.rightLeaf.position.x,
+          pair.rightClosedX + targetOffset,
+          1 - Math.exp(-6.5 * dt)
+        );
+      });
+
+      // =======================================================================
+      // CAMERA-RELATIVE HORIZONTAL WASD MOVEMENT (ZERO VERTICAL Y DRIFT)
+      // =======================================================================
+      if (st.viewState === "welcome") {
+        camPos.lerp(new THREE.Vector3(0, 12.2, 34), 1 - Math.exp(-4 * dt));
+        camera.position.copy(camPos);
+        camera.lookAt(0, 2.0, 2);
+      } else if (st.viewState === "approaching") {
+        const space = CAMPUS_SPACES[st.activeSpace];
+        const appCam = new THREE.Vector3(...space.approachCameraPos);
+        const appLook = new THREE.Vector3(...space.approachTarget);
+        camPos.lerp(appCam, 1 - Math.exp(-5.5 * dt));
+        camera.position.copy(camPos);
+        camera.lookAt(appLook);
+      } else if (st.activeExhibitIndex !== null) {
+        const space = CAMPUS_SPACES[st.activeSpace];
+        const ex = space.exhibits[st.activeExhibitIndex];
+        if (ex) {
+          const focusLook = localToWorld(space, [
+            ex.localPosition[0],
+            ex.localPosition[1] + 0.25,
+            ex.localPosition[2],
+          ]);
+          const focusCam = localToWorld(space, ex.focusCameraOffset);
+          focusCam.y = Math.max(p.pos.y + 1.5, focusCam.y);
+          camPos.lerp(focusCam, 1 - Math.exp(-5.2 * dt));
+          camera.position.copy(camPos);
+          camera.lookAt(focusLook);
+        }
+      } else {
+        // First-person mouse-look rotation smoothing
+        const rotAlpha = 1 - Math.exp(-(reducedMotion ? 30 : 22) * dt);
+        p.currentYaw = THREE.MathUtils.lerp(
+          p.currentYaw,
+          p.targetYaw,
+          rotAlpha
+        );
+        p.currentPitch = THREE.MathUtils.lerp(
+          p.currentPitch,
+          p.targetPitch,
+          rotAlpha
+        );
+
+        // Camera-facing XZ forward & right unit vectors
+        const fwdX = -Math.sin(p.currentYaw);
+        const fwdZ = -Math.cos(p.currentYaw);
+        const rightX = Math.cos(p.currentYaw);
+        const rightZ = -Math.sin(p.currentYaw);
+
+        const keys = wasdRef.current;
+        const touch = touchWalkRef.current;
+        let moveF = touch.forward;
+        let moveR = touch.right;
+        if (keys.w) moveF += 1;
+        if (keys.s) moveF -= 1;
+        if (keys.d) moveR += 1;
+        if (keys.a) moveR -= 1;
+
+        const len = Math.hypot(moveF, moveR);
+        if (len > 1) {
+          moveF /= len;
+          moveR /= len;
+        }
+
+        const speed = 5.8;
+        const wishX = (fwdX * moveF + rightX * moveR) * speed;
+        const wishZ = (fwdZ * moveF + rightZ * moveR) * speed;
+
+        const accel = len > 0.05 ? 11.5 : 9.5;
+        const velAlpha = 1 - Math.exp(-accel * dt);
+        p.vel.x = THREE.MathUtils.lerp(p.vel.x, wishX, velAlpha);
+        p.vel.z = THREE.MathUtils.lerp(p.vel.z, wishZ, velAlpha);
+
+        const nextX = p.pos.x + p.vel.x * dt;
+        const resX = resolveXzCollisions(nextX, p.pos.z, colliders, 0.45);
+        const nextZ = p.pos.z + p.vel.z * dt;
+        const resXZ = resolveXzCollisions(resX.x, nextZ, colliders, 0.45);
+        p.pos.x = resXZ.x;
+        p.pos.z = resXZ.z;
+
+        // Ground height strictly follows physical floor >= 0.08
+        const floorInfo = sampleFloorHeight(p.pos.x, p.pos.z);
+        const targetFloorY = Math.max(0.08, floorInfo.y);
+        p.pos.y = THREE.MathUtils.lerp(
+          p.pos.y,
+          targetFloorY,
+          1 - Math.exp(-16 * dt)
+        );
+        if (p.pos.y < 0.08) p.pos.y = 0.08;
+
+        if (floorInfo.zoneName !== lastZoneTitle) {
+          lastZoneTitle = floorInfo.zoneName;
+          st.setWalkedSpace(floorInfo.spaceId);
+        }
+
+        camPos.set(p.pos.x, p.pos.y + 1.68, p.pos.z);
+        camera.position.copy(camPos);
+        targetEuler.set(p.currentPitch, p.currentYaw, 0, "YXZ");
+        lookQuat.setFromEuler(targetEuler);
+        camera.quaternion.copy(lookQuat);
+      }
+
+      // Sync lightweight HUD telemetry + screen-projected entrance indicators
+      hudTelemetryRef.current.x = p.pos.x;
+      hudTelemetryRef.current.z = p.pos.z;
+      hudTelemetryRef.current.yaw = p.currentYaw;
+
+      camera.updateMatrixWorld();
+      const markers: typeof projectedMarkersRef.current = [];
+      for (let i = 0; i < landmarkAnchors.length; i++) {
+        const a = landmarkAnchors[i];
+        projVec.copy(a.doorWorld);
+        projVec.project(camera);
+        const dx = a.doorWorld.x - p.pos.x;
+        const dz = a.doorWorld.z - p.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const angleToTarget = Math.atan2(-dx, -dz);
+        const relAngle = angleToTarget - p.currentYaw;
+
+        const inFront = projVec.z < 1 && projVec.z > -1;
+        const sx = (projVec.x * 0.5 + 0.5) * 100;
+        const sy = (-projVec.y * 0.5 + 0.5) * 100;
+        const inBounds = inFront && sx >= 8 && sx <= 92 && sy >= 14 && sy <= 78;
+
+        markers.push({
+          spaceId: a.spaceId,
+          label: a.label,
+          numberLabel: a.numberLabel,
+          x: sx,
+          y: sy,
+          visible: inBounds && dist > 6.5 && dist < 52,
+          angleRad: relAngle,
+          distance: Math.round(dist),
+        });
+      }
+      projectedMarkersRef.current = markers;
+
       renderer.render(scene, camera);
-
-      if (!reducedMotion) {
-        frameId = window.requestAnimationFrame(renderFrame);
-      }
     };
 
-    renderFrame();
-
-    const onVisibilityChange = () => {
-      if (document.hidden && frameId) {
-        window.cancelAnimationFrame(frameId);
-        frameId = 0;
-      } else if (!document.hidden && !reducedMotion && !frameId) {
-        frameId = window.requestAnimationFrame(renderFrame);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    setWebglReady(true);
+    animate();
 
     return () => {
-      document.body.style.cursor = "auto";
-      if (frameId) window.cancelAnimationFrame(frameId);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      disposed = true;
+      window.cancelAnimationFrame(rafId);
+      document.removeEventListener("pointerlockchange", onPointerLockChange);
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("click", onClick);
+      window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("resize", onResize);
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+
+      if (document.pointerLockElement === renderer.domElement) {
+        document.exitPointerLock();
+      }
+
+      natureWorld.dispose();
+      campusPopulation?.dispose();
+      disposables.forEach((d) => d.dispose());
+      if (hdriDisposer) hdriDisposer();
+
+      scene.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
+
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [navigateToChapter, reducedMotion, scrollStateRef, setHoveredLandmark]);
-
-  const hoveredMeta =
-    hoveredLandmark !== null ? CHAPTERS[hoveredLandmark] : null;
+  }, [
+    hudTelemetryRef,
+    projectedMarkersRef,
+    reducedMotion,
+    setPointerLocked,
+    setWebglFailed,
+    setWebglReady,
+    touchWalkRef,
+  ]);
 
   return (
-    <>
-      <div
-        ref={containerRef}
-        aria-hidden="true"
-        className={`fixed inset-0 z-0 overflow-hidden transition-opacity ${
-          isCampusOverview ? "pointer-events-auto" : "pointer-events-none"
-        }`}
-      >
-        {!webglAvailable && (
-          <div className="campus-drafting-grid absolute inset-0 bg-[#F5EFE4]" />
-        )}
-      </div>
-
-      {/* Floating Landmark Description Tooltip when hovering a 3D building */}
-      {hoveredMeta && tooltipPos && (
-        <div
-          aria-hidden="true"
-          style={{
-            left: `${Math.min(tooltipPos.x + 16, (typeof window !== "undefined" ? window.innerWidth : 1200) - 240)}px`,
-            top: `${Math.max(tooltipPos.y - 68, 72)}px`,
-          }}
-          className="pointer-events-none fixed z-50 w-56 border border-[#8B6240]/35 bg-[#FAF6EE]/95 p-3 shadow-lg backdrop-blur-md"
-        >
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#C65D3B]">
-            {hoveredMeta.subtitle} · {hoveredMeta.label}
-          </p>
-          <p className="mt-0.5 font-display text-sm font-bold text-[#1F2421]">
-            {hoveredMeta.landmark}
-          </p>
-          <p className="mt-1 text-[11px] leading-snug text-[#4A524C]">
-            Click building to visit
-          </p>
-        </div>
-      )}
-    </>
+    <div
+      ref={containerRef}
+      aria-label="Interactive 3D Innovation Campus Environment"
+      className="fixed inset-0 z-0 select-none touch-none"
+    />
   );
 }

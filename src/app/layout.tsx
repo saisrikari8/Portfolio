@@ -12,7 +12,6 @@ import "@fontsource/jetbrains-mono/latin-500.css";
 import "@fontsource/jetbrains-mono/latin-600.css";
 import "./globals.css";
 import "../styles/atmosphere.scss";
-import SmoothScrollProvider from "@/components/motion/SmoothScrollProvider";
 import { ExperienceProvider } from "@/components/motion/ExperienceContext";
 import CinematicPreloader from "@/components/motion/CinematicPreloader";
 import SiteNav from "@/components/layout/SiteNav";
@@ -85,16 +84,14 @@ export default function RootLayout({
         <JsonLd data={getWebsiteJsonLd()} />
         <ExperienceProvider>
           <CinematicPreloader />
-          <SmoothScrollProvider>
-            <a
-              href="#main-content"
-              className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[100] focus:bg-[#2E4F3E] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[#FAF6EE]"
-            >
-              Skip to content
-            </a>
-            <SiteNav />
-            <main id="main-content">{children}</main>
-          </SmoothScrollProvider>
+          <a
+            href="#main-content"
+            className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[100] focus:bg-[#2E4F3E] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[#FAF6EE]"
+          >
+            Skip to content
+          </a>
+          <SiteNav />
+          <main id="main-content">{children}</main>
         </ExperienceProvider>
       </body>
     </html>

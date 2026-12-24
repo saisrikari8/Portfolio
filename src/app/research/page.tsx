@@ -44,11 +44,11 @@ export default function ResearchPresentationPage() {
       <div className="relative z-10 mx-auto max-w-5xl px-5 sm:px-8">
         <div className="mb-8">
           <Link
-            href="/#research"
+            href="/?building=research-lab"
             className="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.18em] text-[#4A524C] transition-colors hover:text-[#C65D3B]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Return to Research Library</span>
+            <span>Return to Research Lab</span>
           </Link>
         </div>
 
